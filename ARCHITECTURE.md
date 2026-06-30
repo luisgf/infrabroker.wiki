@@ -184,11 +184,15 @@ elevate where policy forbids it.
 declare hosts. On startup it calls `GET /v1/hosts` (mTLS) and caches
 `{addr, user, host_key, jump, allow_sudo, allow_pty, groups}` (groups since
 v1.12.0, used to filter `ssh_list_servers` by the end user's OIDC groups). It
-refreshes every `hosts_refresh_seconds`; on failure it keeps the previous cache.
+refreshes every `hosts_refresh_seconds`; on periodic failure it keeps the
+previous cache. New `ssh_execute` and `ssh_session_open` calls refresh the host
+view immediately before building SSH hops and fail closed if that refresh fails,
+so new connections do not silently use stale `addr`/`host_key`/`jump` data.
 The internal policy (`principal`, `source_address`, `allowed_callers`,
 `allowed_sudo_users`, `max_ttl`, `command_policy`) never leaves the signer.
 *Operational implication:* adding a host = edit `signer.json` + reload the
-signer. The broker sees it in ≤ the refresh interval without a restart.
+signer. The server list sees it in ≤ the refresh interval, while new connection
+attempts fetch it immediately.
 
 **Why a custom MCP and not mcp-ssh-manager.** `mcp-ssh-manager` uses the Node
 `ssh2 1.17` library, which **does not support SSH client certificates**. With a
@@ -204,11 +208,15 @@ In sessions the cert authenticates the **connection** and commands travel as
 separate channels → the cert cannot carry a force-command. The broker preflights
 every `ssh_session_exec` against the current signer policy before opening the
 SSH exec channel, so signer reloads affect sessions that were already open:
-host access, end-user groups, sudo, sudo_user and PTY are revalidated. For hosts
-with a `command_policy`, `mode=exec` commands are checked and `shell`/`pty`
-commands are rejected because stateful command streams are not independently
-verifiable. This is weaker than one-shot against a compromised broker, because
-the host does not enforce the per-command decision — see THREAT_MODEL.md.
+target access, bastion access, end-user groups, sudo, sudo_user and PTY are
+revalidated. The broker also compares the session's original physical SSH chain
+(`addr`/`user`/`host_key`/`jump`) with the current signer host view before each
+session command; if it changed, the command is rejected and a new session must be
+opened. For hosts with a `command_policy`, `mode=exec` commands are checked and
+`shell`/`pty` commands are rejected because stateful command streams are not
+independently verifiable. This is weaker than one-shot against a compromised
+broker, because the host does not enforce the per-command decision — see
+THREAT_MODEL.md.
 
 **Stateful shell: without PTY vs with PTY.**
 - *Without PTY* (`mode=shell`): `OpenShell(client, shellCmd)` starts `/bin/sh`
@@ -403,9 +411,11 @@ fingerprint). Subject = the authenticated **broker CN**; the OIDC end user only
 qualifies the subject (`<broker CN>:<end_user>`) when the broker CN is in the
 control plane's `trusted_forwarders` (v1.12.6). Modes (`behavior.mode`): `off` /
 `observe` (audits `anomaly`, never blocks) / `enforce` (anomalies escalate to
-approval; rate excess → 429). **Caveat:** for trusted forwarders the `end_user`
-half is still broker-asserted, so behavior is detection, not containment — see
-THREAT_MODEL.md.
+approval; rate excess → 429). In `enforce`, a novel host/command is learned only
+after the approval is granted and the broker collects the signer response; a
+repeated unapproved anomaly remains anomalous. **Caveat:** for trusted
+forwarders the `end_user` half is still broker-asserted, so behavior is
+detection, not containment — see THREAT_MODEL.md.
 
 **Extensible notification & approval (v1.8.0 + Phase 2 pending).**
 `TeamsNotifier` (`internal/control/teams.go`) implements the `Notifier`
@@ -447,9 +457,10 @@ rejection in session exec (M5); PEM CA runtime warning (L1); audit log rotation
 v1.12.0.
 
 **Quality phases F1–F5 (v1.8.1–v1.9.3).** gofmt hygiene; `t.Parallel()` in 63
-unit tests; `context.Context` threaded through all network-I/O functions
-(minor interface bump on `Signer.SignIntent`); long-function refactor (no body
-> 80 lines); full English normalization of comments/errors/CLI strings.
+unit tests; `context.Context` threaded through the broker/signer request path and
+SSH network I/O (minor interface bump on `Signer.SignIntent`; `crypto.Signer`
+backends such as AKV enforce their own signing timeout); long-function refactor
+(no body > 80 lines); full English normalization of comments/errors/CLI strings.
 `CODING_STYLE.md` codifies the rules with mechanical checks.
 
 ### OAuth/OIDC frontend

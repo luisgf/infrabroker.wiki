@@ -136,14 +136,18 @@ needed.
 the connection and commands flow as separate channels; the host does not see the
 signer's per-command decision. The broker preflights every `ssh_session_exec`
 against the current signer policy, so policy reloads affect sessions that were
-already open. The preflight revalidates host access, end-user groups, sudo,
-sudo_user and PTY. On command-policy hosts, `mode=exec` commands are also checked
-before execution, and `shell`/`pty` session commands are rejected because
-stateful command streams are not independently verifiable. This protects against
-a compromised/prompt-injected model using the normal broker tool path. It does
-**not** survive a compromised broker that obtains a session cert and skips the
-preflight. On hosts without a command policy, the command text itself is not
-restricted by ssh-broker; it can run anything the host's sudoers/principal allow.
+already open. The preflight revalidates target access, bastion access, end-user
+groups, sudo, sudo_user, PTY, and the physical SSH chain
+(`addr`/`user`/`host_key`/`jump`); if the host route changed since the session
+was opened, the broker rejects the next command and the caller must open a fresh
+session. On command-policy hosts,
+`mode=exec` commands are also checked before execution, and `shell`/`pty` session
+commands are rejected because stateful command streams are not independently
+verifiable. This protects against a compromised/prompt-injected model using the
+normal broker tool path. It does **not** survive a compromised broker that obtains
+a session cert and skips the preflight. On hosts without a command policy, the
+command text itself is not restricted by ssh-broker; it can run anything the
+host's sudoers/principal allow.
 - **Mitigation today:** prefer `ssh_execute` on sensitive hosts when you need the
   host-enforced `force-command` guarantee; use `mode=exec` sessions only when
   connection reuse matters and broker-side preflight is an acceptable control.
@@ -173,8 +177,10 @@ users (e.g. via OIDC). For any other CN the unauthenticated `end_user` is
 ignored, so a client **cannot** reset baselines or rate limits by rotating it
 (fixed in v1.12.6). The residual gap is narrower: a *trusted* forwarder that is
 itself compromised can still rotate the `end_user` half of its own subject.
-Behavior anomalies remain advisory regardless; the authoritative controls are
-the signer-side policy and approval gate, which a broker cannot bypass.
+In `enforce`, a novel host/command is not learned while it is pending approval;
+retrying the same unapproved anomaly remains anomalous. Behavior remains a
+detection layer, not the authoritative containment boundary: the hard controls
+are the signer-side policy and approval gate, which a broker cannot bypass.
 
 ### 3. No certificate revocation (KRL)
 Mitigation is the short TTL (minutes). A certificate leaked within its validity

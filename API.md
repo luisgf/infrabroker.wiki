@@ -96,7 +96,7 @@ scoped certificate.
 | `would_deny` | bool | In audit mode, true when the command would have been denied in enforce mode. |
 | `would_require_approval` | bool | In audit mode, true when the command would have required approval in enforce mode. |
 
-**Host `command_policy` (in `signer.json`, never exposed over the wire):** `mode` (`"allowlist"`/`"denylist"`/`"off"`), `enforcement` (`"enforce"` default, or `"audit"`), `allow` (regexes), `deny` (regexes), `require_approval` (regexes), `shell_parse` (bool, default `false`). When `shell_parse: true`, the command is parsed as POSIX sh (via `mvdan.cc/sh/v3`) before regex evaluation: each simple command is evaluated separately, and dangerous nodes (command substitution, process substitution, file redirects) are rejected in enforce mode or reported as warnings in audit mode. Pipe commands are allowed but every stage must pass the policy independently. One-shot is signer-authoritative via `force-command`. Every `ssh_session_exec` is broker-preflighted against the current signer policy, so policy reloads affect already-open sessions: host access, end-user groups, sudo, sudo_user and PTY are revalidated; `mode=exec` commands are checked when the host has command policy, and session `shell`/`pty` commands are rejected once the host has an active command policy.
+**Host `command_policy` (in `signer.json`, never exposed over the wire):** `mode` (`"allowlist"`/`"denylist"`/`"off"`), `enforcement` (`"enforce"` default, or `"audit"`), `allow` (regexes), `deny` (regexes), `require_approval` (regexes), `shell_parse` (bool, default `false`). When `shell_parse: true`, the command is parsed as POSIX sh (via `mvdan.cc/sh/v3`) before regex evaluation: each simple command is evaluated separately, and dangerous nodes (command substitution, process substitution, file redirects) are rejected in enforce mode or reported as warnings in audit mode. Pipe commands are allowed but every stage must pass the policy independently. One-shot is signer-authoritative via `force-command`. Every `ssh_session_exec` is broker-preflighted against the current signer policy, so policy reloads affect already-open sessions: target and bastion access, end-user groups, sudo, sudo_user and PTY are revalidated; the broker also rejects a session command if the host's physical SSH route (`addr`/`user`/`host_key`/`jump`) changed since the session opened. `mode=exec` commands are checked when the host has command policy, and session `shell`/`pty` commands are rejected once the host has an active command policy.
 
 **Composable policies by group (config-only):** a named library `command_policies` plus `group_command_policies` (`group → [policy names]`, reserved group `_default` applies to every host) lets a host's *effective* policy be the composition of its inline `command_policy` and the policies of all its groups — additive: deny wins, allow is a union, `require_approval` is a union, `shell_parse` is OR. Enforcement composes conservatively: any `"enforce"` policy makes the effective policy enforcing; a host is audit-only only when every restricting policy is `"audit"`. This is transparent over the wire: `matched_rule` may carry the rule of any contributing policy (`deny:…`, `allow:…`, `allowlist:no-match`).
 
@@ -128,7 +128,10 @@ so the control plane can fetch the host list filtered by the original broker's g
 
 Return the connectivity data and capabilities for all hosts accessible to the
 caller. The broker calls this endpoint at startup and periodically
-(`hosts_refresh_seconds`) to cache the host list.
+(`hosts_refresh_seconds`) to cache the host list for `ssh_list_servers`. In
+remote mode, new `ssh_execute` and `ssh_session_open` calls also refresh this
+endpoint immediately before building SSH hops; if the refresh fails, the broker
+fails closed instead of using a potentially stale route.
 
 **Auth:** mTLS client certificate.  
 **No request body.**
@@ -406,10 +409,15 @@ forwards to the signer on behalf of the calling broker (`on_behalf_of` = broker 
 control plane checks each request against the subject's baseline (rate spike, new
 host, new command). In `observe` it only audits (`outcome=anomaly`); in `enforce`
 a rate excess returns `429` and other anomalies escalate to approval (`202`).
+An enforce-mode anomaly is not added to the subject baseline until the approval
+is granted and the broker successfully collects the signer response, so retrying
+the same unapproved anomaly keeps returning `202` instead of becoming normal.
 Pure dry-run requests bypass the guardrails. Executable preflights
 (`dry_run=true`, `preflight=true`) are checked because the broker will execute
 the command if the decision is allowed. Config: `behavior.mode`,
-`behavior.rate_limit_per_min` in `control-plane.json`.
+`behavior.rate_limit_per_min` in `control-plane.json`. `behavior.mode` is
+validated at startup; any value other than `off`, `observe`, or `enforce` is
+rejected instead of disabling guardrails implicitly.
 
 ---
 
@@ -481,10 +489,15 @@ produces a warning and does not block the `202` response to the broker.
 | `webhook` | `webhook_url` | Raw `Approval` JSON |
 | `teams` | `webhook_url` (Teams Incoming Webhook / Power Automate Workflow) | Adaptive Card or MessageCard — see below |
 
+`approval.notifier` is validated at control-plane startup; any value other than
+`log`, `webhook`, or `teams` is rejected instead of falling back to `log`.
+
 ### `notifier: "teams"` — payload contracts
 
 The `teams` notifier sends a POST to `webhook_url` with `Content-Type: application/json`.
-The exact payload depends on `teams_format`.
+The exact payload depends on `teams_format`. Valid values are `workflow`
+(default), `adaptivecard` (alias for `workflow`), and `messagecard`; unknown
+values are rejected at startup.
 
 #### Format `workflow` / `adaptivecard` (default, recommended)
 
@@ -784,7 +797,7 @@ Execute a command on an existing persistent session.
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `session_id` | string | ✓ | Session identifier returned by `ssh_session_open`. |
-| `command` | string | ✓ | Command to execute. Every session command is preflighted against the current signer policy: host access, end-user groups, sudo, sudo_user and PTY are revalidated. In `shell`/`pty` sessions it must not contain `\n` or `\r` (rejected — a newline would inject extra commands into the persistent shell). `exec` sessions run each command in an isolated channel, but when the current host policy evaluates commands they must satisfy the command policy, including its newline rejection. |
+| `command` | string | ✓ | Command to execute. Every session command is preflighted against the current signer policy: target and bastion access, end-user groups, sudo, sudo_user, PTY, and the host's physical route are revalidated. In `shell`/`pty` sessions it must not contain `\n` or `\r` (rejected — a newline would inject extra commands into the persistent shell). `exec` sessions run each command in an isolated channel, but when the current host policy evaluates commands they must satisfy the command policy, including its newline rejection. |
 
 **Returns:**
 
