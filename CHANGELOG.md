@@ -5,6 +5,25 @@
 ## [Unreleased]
 
 ### Documentation
+- Refreshed handoff, architecture, and changelog notes for post-v1.23.5 audit
+  hardening and the scoped approve-and-learn waiver behavior.
+- Corrected runtime-grant list examples so allow-grants and approval-waivers show
+  their distinct fields and match the `broker-ctl policy grants` output.
+
+### Fixed
+- Approve-and-learn approval waivers are now scoped to the effective broker caller
+  and OIDC end user that were approved, instead of clearing re-approval for every
+  subject that can reach the same host/command.
+- Persistent shell/PTY session readers now cap a single unterminated stdout line
+  before buffering it, so a remote command cannot bypass `maxOutputBytes` by
+  emitting a huge line without a newline.
+- `broker-ctl reload` now matches the local process basename exactly before
+  sending SIGHUP, avoiding accidental signals to unrelated commands whose name
+  merely contains `signer`.
+
+## [v1.23.5] - 2026-06-30
+
+### Documentation
 - Corrected post-release documentation drift for v1.23.4 and clarified that
   session preflight revalidates authorization, elevation, PTY, and command policy.
 - Corrected the context-propagation notes: `SessionExec` now uses caller context,
@@ -264,11 +283,13 @@ Both are widen-only and self-expiring; the file stays the source of truth.
   so it only un-gates an allowed command, never widens allow/deny (no inversion risk;
   works on any host, incl. default-allow ones carrying a `require_approval` rule). The
   waiver is minted **signer-internally**: the control plane carries the learn intent on
-  the approved sign and the signer mints a host-wide waiver, honoured only from a
-  `trusted_forwarder` (like `approved`) — no new auth tier, a broker can neither
-  self-approve nor self-learn. A waiver is bound to the exact command **and elevation**
-  (`sudo`/`sudo_user`) that was approved — approving a non-sudo command never waives its
-  root variant. Waivers appear in `policy grants` and are revoked like any grant; the TTL
+  the approved sign and the signer mints a waiver scoped to the approved broker caller
+  and OIDC end user, honoured only from a `trusted_forwarder` (like `approved`) — no new
+  auth tier, a broker can neither self-approve nor self-learn. A waiver is bound to the
+  exact command, **elevation** (`sudo`/`sudo_user`), caller, and end user that were
+  approved — approving a non-sudo command never waives its root variant, and another
+  subject still needs its own approval. Waivers appear in `policy grants` and are revoked
+  like any grant; the TTL
   is clamped to `max_grant_ttl_seconds`; re-learning refreshes the single waiver (no
   duplicate accumulation) and expired ones are purged periodically; every mint is audited
   (`approval-waiver-created`) and linked to its approval id.
