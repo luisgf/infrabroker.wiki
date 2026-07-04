@@ -1,4 +1,4 @@
-### ssh-broker
+### infrabroker
 - [[API]]
 - [[ARCHITECTURE]]
 - [[CHANGELOG]]
