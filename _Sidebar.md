@@ -7,6 +7,7 @@
 - [[CONTRIBUTING]]
 - [[MESH]]
 - [[OPERATIONS]]
+- [[QUICKSTART]]
 - [[SECURITY]]
 - [[THREAT_MODEL]]
 - [[USAGE]]
