@@ -5,6 +5,7 @@
 - [[CODING_STYLE]]
 - [[CONTAINERS]]
 - [[CONTRIBUTING]]
+- [[HA]]
 - [[MESH]]
 - [[OPERATIONS]]
 - [[QUICKSTART]]
