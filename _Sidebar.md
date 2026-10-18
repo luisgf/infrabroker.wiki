@@ -9,6 +9,7 @@
 - [[MESH]]
 - [[OPERATIONS]]
 - [[QUICKSTART]]
+- [[SANDBOX]]
 - [[SECURITY]]
 - [[THREAT_MODEL]]
 - [[USAGE]]
