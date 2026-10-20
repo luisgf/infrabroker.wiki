@@ -270,6 +270,14 @@
   of value` and the real reason was lost. The status is now checked first and
   the raw body surfaced (`signer rejected reload (HTTP 500): hosts: invalid
   regex`), with the response read bounded like every other remote command.
+- **Public `monitor_listen` warned at startup (#449)** — `monitor.Serve`
+  accepted any non-empty bind silently; the only guard was `broker-ctl doctor
+  --security`, so an operator who never ran it got no signal that the
+  unauthenticated `/healthz` + `/metrics` listener was reachable from outside.
+  The address classifier moved from doctor into `internal/monitor`
+  (`monitor.ListenIsPublic`, doctor now calls it) and `Serve` logs a `[WARN]`
+  naming the address when the bind is unspecified (`0.0.0.0`, `::`, `:port`) or
+  globally routable. The listener still starts: refusing is a product decision.
 
 ### Added
 - **Sandboxed agent (ASP) — `docs/SANDBOX.md`.** How infrabroker composes with
@@ -436,6 +444,11 @@
   under `## [Unreleased]`, and releases are semver-by-content via a
   `release/vX.Y.Z-changelog` PR plus an annotated tag per
   `.agents/skills/release/SKILL.md`.
+- **`infrabroker` usage lists the `init` flags `--import-ssh-config` and
+  `--register-mcp` (#444)** — the in-binary help showed only
+  `init [--dir .] [--force]` while `internal/initcmd` also accepts
+  `--import-ssh-config` and `--register-mcp` (both documented in README and
+  OPERATIONS); the usage line now names them.
 - **control-plane unit header no longer says approvals are lost on restart
   (#434)** — `deploy/systemd/infrabroker-control-plane.service`, installed
   verbatim on the operator's host, still said "Approval/behaviour state is
