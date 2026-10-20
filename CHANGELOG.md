@@ -200,6 +200,13 @@
   semantics and the zero-rule WARN condition, and suggest `patterns` for
   site-specific secret shapes, instead of telling operators to add a block
   that changes nothing.
+- **CONTAINERS.md compose-demo table lists the control plane (#478)** — the
+  services table named `pki-init`, `signer`, `sshd` and `broker` but not the
+  `control-plane` service that `compose.yaml` defines (`127.0.0.1:7443` mTLS
+  approval API + UI, `:9170` monitor) and that the same page's approval /
+  live-fire walkthrough relies on ("the broker points at the bundled control
+  plane"). The row is added, and the "see the Quickstart" link now points at
+  `QUICKSTART.md` instead of the landing page.
 - **control-plane unit header no longer says approvals are lost on restart
   (#434)** — `deploy/systemd/infrabroker-control-plane.service`, installed
   verbatim on the operator's host, still said "Approval/behaviour state is
@@ -230,6 +237,12 @@
   ("Monitoring listener (every service)"), both tables gain the `/readyz` row
   (`200 ready` once the main listener binds, `503 not ready` before that and
   during drain) and the field comments name all three routes.
+- **deploy/README Contents table lists `vector.example.toml` (#435)** — the
+  table named six files but `make dist` ships the whole `deploy/` directory,
+  so operators unpacking the tarball found an undocumented
+  `deploy/vector.example.toml` (the reference Vector config
+  docs/OPERATIONS.md § *Exporting the audit log to WORM / SIEM* points at).
+  The table now has its row.
 - **deploy/README pre-rename migration rewrites the signer's state-dir config
   (#430)** — the ssh-broker → infrabroker runbook only rewrote
   `/etc/infrabroker/*.json`, but the signer config has lived at
