@@ -128,7 +128,7 @@ For a k8s request, `command` must equal the **canonical action** `<verb> <resour
 
 | Status | Condition |
 |---|---|
-| `400 Bad Request` | Malformed JSON body or invalid `public_key` format; or control/whitespace characters in `end_user`, `end_user_context`, `role`, `purpose`, `session_mode`, `sudo_user`, any `k8s_*` field, or in the resolved caller identity (rejected before any audit emission); or, for a k8s request, `command` not equal to the canonical action, or any SSH-only knob set (`sudo`, `sudo_user`, `pty`, `file_transfer`, `session_mode`) or a `role`/`purpose` other than `target`/`oneshot` — k8s intents are stateless one-shot API calls and these knobs are rejected (audited `denied`) rather than silently ignored. |
+| `400 Bad Request` | Malformed JSON body or invalid `public_key` format; or control/whitespace characters in `end_user`, `end_user_context`, `role`, `purpose`, `session_mode`, `sudo_user`, any `k8s_*` field, or in the resolved caller identity (rejected before any audit emission); or, for a k8s request, `command` not equal to the canonical action, or any SSH-only knob set (`sudo`, `sudo_user`, `pty`, `file_transfer`, `session_mode`) or a `role`/`purpose` other than `target`/`oneshot` — k8s intents are stateless one-shot API calls and these knobs are rejected (audited `denied`) rather than silently ignored; or an identity/intent identifier (`host`, `end_user`, `sudo_user`, `k8s_*`, …) longer than 1 KiB (#572). |
 | `401 Unauthorized` | Missing or invalid mTLS client certificate. |
 | `403 Forbidden` | Host not in caller's allowed groups (RBAC); or policy denied (sudo not allowed, PTY not allowed, file transfer not allowed (`allow_file_transfer=false`), invalid `sudo_user`, `shell`/`pty` session requested on a host with `command_policy`, `role: "bastion"` requested for a host with a `command_policy`, `on_behalf_of` from a non-trusted forwarder, etc.). Note: a `ttl_seconds` above the host cap is silently clamped to the cap, not rejected. |
 | `405 Method Not Allowed` | Request method is not `POST`. |
@@ -581,6 +581,12 @@ forwards to the signer on behalf of the calling broker (`on_behalf_of` = broker 
 | `429 Too Many Requests` | Behavioral rate limit exceeded for the subject (`behavior.mode=enforce`). |
 | `500 Internal Server Error` | `audit unavailable` — the signer could not write the issuance record and runs fail-closed (`audit_fail_mode: "closed"`, the default), so no certificate was issued. |
 | `502 Bad Gateway` | The signer answered `5xx` — a CA-backend failure (#465), a k8s token-mint failure (#455) or an outage — relayed with the signer's generic message (`signing service unavailable (5xx): …`) and audited `error`, not `denied`, so the broker classifies it exactly as it would talking to the signer directly. Also: signer reachable but its response carried no certificate in a non-approval state (unexpected signer condition). |
+
+`dry_run` requests (pure dry-runs, sealed-exec/`ssh_session_exec` preflights, and the
+dry-run the guardrails run before escalating an anomaly) follow the same split: a signer
+outage is `502` + an audited `error`, a signer rejection is `403` + an audited `denied`,
+both records carrying `dry_run: true` (the guardrail record carries the `anomaly`
+instead) (#660).
 
 **Behavioral guardrails:** when `behavior.mode` is `observe` or `enforce`, the
 control plane checks each request against the subject's baseline (rate spike, new
