@@ -84,6 +84,15 @@
   label and PTY flag, the prompt reads `… on "web01" as sudo:postgres with
   PTY?`, the approval-required error names them for every frontend, and both
   approval records set `elevation` / `pty` like the `executed` record does.
+- **MCP tool errors no longer return raw upstream errors to the model
+  (#472)** — `toolError` passed `err.Error()` verbatim on every tool path, so
+  an SSH dial/hop failure handed the model (and any remote agent over
+  `serve-mcp-http`) `dial tcp 10.20.0.7:22: i/o timeout` with the target's or
+  jump host's internal address, which `ssh_list_servers` never exposes and
+  which the HTTP frontend deliberately masks as `502 upstream failure`. An
+  `ErrUpstream` now becomes the generic `upstream failure (see broker audit
+  log)` for the SSH, session, file and k8s tools alike; policy denials keep
+  their text and the engine still audits the full error.
 
 - **Kubernetes token-mint failures no longer leak `sa_bindings` or pose as
   policy denials (#455)** — a failed TokenRequest (expired `token_file`,
@@ -96,6 +105,19 @@
   control plane relays a signer `5xx` as `502`/`error` instead of
   `403`/`denied`; the broker classifies it as an upstream failure and audits
   `error`, so `denied` again means a policy decision.
+
+### Fixed
+- **k8s `logs` verb pinned to pods (#458)** — the action grammar accepted
+  `logs` on any resource while the executor always reads
+  `/pods/<name>/log`, so with the shipped example rule (`logs` on
+  deployments/services/configmaps/events) `logs configmaps prod/web` was a
+  valid allowed canonical that minted a token, audited `resource=configmaps`
+  and read the pod's logs — and a `deny` on `pods` was sidestepped the same
+  way. `K8sAction.Validate` now requires `resource == "pods"` (core group) for
+  `logs`, a rule naming `logs` whose `resources` exclude `pods`/`*` is refused
+  at (re)load as unsatisfiable, and `signer.example.json` splits the read rule
+  into `get`/`list` on the five resources plus `logs` on `pods`.
+
 ### Added
 - **Sandboxed agent (ASP) — `docs/SANDBOX.md`.** How infrabroker composes with
   [Agent Sandbox Platform](https://github.com/luisgf/agent-sandbox-platform):
@@ -131,6 +153,14 @@
   (logs without the field verify as before, with any version).
 
 ### Documentation
+- **Deploy checklist and deploy skill stop asking for a `redact` block (#477)**
+  — since #400 an absent `redact` block already selects the built-in rules
+  (`broker-ctl doctor` passes it as "redact enabled"); the only WARN is
+  `disable_defaults` with no `patterns`. The deploy/README production
+  checklist and `.agents/skills/deploy/SKILL.md` now state the default-on
+  semantics and the zero-rule WARN condition, and suggest `patterns` for
+  site-specific secret shapes, instead of telling operators to add a block
+  that changes nothing.
 - **control-plane unit header no longer says approvals are lost on restart
   (#434)** — `deploy/systemd/infrabroker-control-plane.service`, installed
   verbatim on the operator's host, still said "Approval/behaviour state is
@@ -150,6 +180,17 @@
   `cmd/` and `internal/` now has a row with service and meaning, and the
   USAGE §7.2 broker/signer outcome lists are complete (with a kill-switch
   example) and point at the API.md table for the control-plane set.
+- **`/readyz` documented; endpoints.md lists the monitoring listener (#440)** —
+  the readiness probe shipped in #213 was mentioned only in this changelog:
+  docgen scanned just `cmd/signer`, `cmd/control-plane` and
+  `internal/brokermain`, so `docs/reference/endpoints.md` ("every route
+  registered across the services") had none of `/healthz`, `/readyz`,
+  `/metrics`, and the API.md / OPERATIONS.md monitoring tables and the three
+  `monitor_listen` field comments (→ `docs/reference/config.md`) listed only
+  `/healthz` and `/metrics`. docgen now also scans `internal/monitor`
+  ("Monitoring listener (every service)"), both tables gain the `/readyz` row
+  (`200 ready` once the main listener binds, `503 not ready` before that and
+  during drain) and the field comments name all three routes.
 - **deploy/README pre-rename migration rewrites the signer's state-dir config
   (#430)** — the ssh-broker → infrabroker runbook only rewrote
   `/etc/infrabroker/*.json`, but the signer config has lived at
