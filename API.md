@@ -584,7 +584,7 @@ forwards to the signer on behalf of the calling broker (`on_behalf_of` = broker 
 | `401 Unauthorized` | Missing or invalid mTLS client certificate. |
 | `403 Forbidden` | Denied by policy/RBAC at the signer; or the CN is not authorised for the sign path (`sign_callers`, or an approver CN). |
 | `429 Too Many Requests` | Behavioral rate limit exceeded for the subject (`behavior.mode=enforce`, audited `rate-limited`). Or the signer answered `429` (its `sign_rate_limit_per_min` bucket, which behind the control plane is keyed on the **control plane's** CN): relayed with the signer's `Retry-After` and text on the live and `dry_run` paths, **not** audited (like the signer itself), counted in `controlplane_signer_rate_limited_total` (#662). |
-| `500 Internal Server Error` | `audit unavailable` — the signer could not write the issuance record and runs fail-closed (`audit_fail_mode: "closed"`, the default), so no certificate was issued. |
+| `500 Internal Server Error` | `could not create approval request` (approval registry / `state_db` failure). A signer fail-closed `500` is relayed as `502` + an audited `error` (see the `502` row). |
 | `502 Bad Gateway` | The signer answered `5xx` — a CA-backend failure (#465), a k8s token-mint failure (#455) or an outage — relayed with the signer's generic message (`signing service unavailable (5xx): …`) and audited `error`, not `denied`, so the broker classifies it exactly as it would talking to the signer directly. Also: signer reachable but its response carried no certificate in a non-approval state (unexpected signer condition). |
 
 `dry_run` requests (pure dry-runs, sealed-exec/`ssh_session_exec` preflights, and the
@@ -618,7 +618,7 @@ mTLS CN) may read it.
 |---|---|
 | `202 Accepted` | Still pending. Body: `{"status":"pending"}`. Keep polling. Body is `{"status":"issuing"}` when another poll of the same approval is already collecting the certificate from the signer. |
 | `200 OK` | Approved and signed — body is the `WireResponse` with `certificate`. Served once (the approval is then consumed). |
-| `400 Bad Request` | Invalid `pubkey` query parameter. |
+| `400 Bad Request` | The stored request's public key no longer parses (not reachable in practice: it was parsed when the request was created). |
 | `403 Forbidden` | Approval denied (audited `approval-denied` on the first poll that observes it, not on re-polls — #746), or caller is not the request owner. Also: the signer refused the approved forward (`4xx` — the policy changed or the subject was frozen after the human approved); body is the signer's reason, audited `denied` with the approval attribution (#576). |
 | `408 Request Timeout` | Approval expired: pending requests expire after `approval.timeout_seconds` from creation; approved-but-uncollected requests expire after the same TTL from the decision. Audited `approval-timeout` once, on the first poll that observes it. |
 | `410 Gone` | Approval already consumed (certificate already issued). |
@@ -978,10 +978,12 @@ Execute a single command on a host. Issues a one-shot certificate with
 | `exit_code` | int | Remote process exit code. Non-zero is not a tool error. |
 | `serial` | uint64 | Certificate serial for audit correlation. |
 | `warnings` | []string | Optional advisory warnings, e.g. command-policy audit mode would have denied or required approval in enforce mode. |
+| `decision` | object | Present only on a `dry_run`, instead of executed output. Carries `allowed`, `reason_code`, `reason`, `require_approval`, `matched_rule`, `enforcement`, `force_command`, `ttl_seconds`, `warning` and `would_deny`. `reason_code` is one of `allowed`, `needs_approval`, `command_denied`, `allowlist_no_match`, `shell_parse_error` or `denied`; branch on it to self-correct (see USAGE.md §2.7). |
 
 With `dry_run: true` the tool returns the rendered policy decision as text
 (`[dry-run] ALLOWED` / `[dry-run] DENIED: <reason>` plus rule, force-command,
-and TTL) instead of execution output.
+and TTL) instead of execution output, and the same decision as the structured
+`decision` object above.
 
 ---
 
@@ -989,7 +991,8 @@ and TTL) instead of execution output.
 
 Open a persistent SSH session (connection reuse). Returns a `session_id` to use
 with `ssh_session_exec` and `ssh_session_close`. One certificate is issued per
-session (no `force-command`).
+session (no `force-command` unless the host has `sealed_exec`, where it is
+`infrabroker-shim <host>`).
 
 **Parameters:**
 
@@ -1031,7 +1034,7 @@ Execute a command on an existing persistent session.
 | Name | Type | Required | Description |
 |---|---|---|---|
 | `session_id` | string | ✓ | Session identifier returned by `ssh_session_open`. |
-| `command` | string | ✓ | Command to execute. Every session command is preflighted against the current signer policy: target and bastion access, end-user groups, sudo, sudo_user, PTY, and the host's physical route are revalidated. In `shell`/`pty` sessions it must not contain `\n` or `\r` (rejected — a newline would inject extra commands into the persistent shell). `exec` sessions run each command in an isolated channel, but when the current host policy evaluates commands they must satisfy the command policy, including its newline rejection. |
+| `command` | string | ✓ | Command to execute. Every session command is preflighted against the current signer policy: target and bastion access, end-user groups, sudo, sudo_user, PTY, and the host's physical route are revalidated. In `shell`/`pty` sessions it must not contain `\n` or `\r` (rejected — a newline would inject extra commands into the persistent shell). `exec` sessions run each command in an isolated channel, but when the current host policy evaluates commands they must satisfy the command policy, including its newline rejection. In `pty` sessions a command is also limited to 4000 bytes (tty line limit) and must be printable text only: control bytes, tab included, are rejected (the tty line discipline or readline completion would edit the line before the shell runs it). Either rejection is audited as `session_exec_denied`; use `exec` mode or split the command. |
 
 **Returns:**
 
@@ -1077,8 +1080,12 @@ events with millisecond timestamps. See USAGE.md §8 for details.
 Write a file on a host. Issues a one-shot certificate whose `force-command` is
 `cat > 'path'` (plus an optional `chmod`), with the content streamed over
 stdin. Requires `allow_file_transfer: true` on the host policy; the transfer
-command is also subject to the host's `command_policy` like any one-shot. Runs
-as the host's configured SSH user (no sudo).
+command is also subject to the host's `command_policy` like any one-shot. The
+`cat > 'path'` form uses a file redirect, which `shell_parse` (the default)
+rejects, so on a host with any restricting `command_policy` and `shell_parse`
+on, every transfer is **denied** and no `allow` pattern changes that; do not
+retry. Only hosts whose policies all set `shell_parse: false` can allowlist it
+(USAGE.md §9.3). Runs as the host's configured SSH user (no sudo).
 
 **Parameters:**
 
@@ -1107,7 +1114,11 @@ as the host's configured SSH user (no sudo).
 Read a file from a host. Issues a one-shot certificate whose `force-command`
 is a bounded read (`head -c max+1 < 'path'`); a file larger than the limit is
 an error, not a truncation. Requires `allow_file_transfer: true` on the host
-policy. Runs as the host's configured SSH user (no sudo).
+policy. The `head -c N < 'path'` form uses a file redirect, so the same
+`shell_parse` consequence as `ssh_put_file` applies: on a host with any
+restricting `command_policy` and `shell_parse` on, every transfer is denied;
+only `shell_parse: false` hosts can allowlist it (USAGE.md §9.3). Runs as the
+host's configured SSH user (no sudo).
 
 **Parameters:**
 
